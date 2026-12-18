@@ -1,0 +1,96 @@
+name: Release
+
+# Publishes each new version of Live Support's main branch here, where installed
+# copies look for updates. Only versions that passed the app's own tests and build
+# ("Windows installer") are published. The version is 0.1.<commits on main>.
+#
+# Secrets:
+#   SOURCE_REPO   owner/name of the app's repository
+#   SOURCE_TOKEN  a classic token with the repo scope, from an account that can read it
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.look.outputs.sha }}
+      version: ${{ steps.look.outputs.version }}
+    env:
+      SOURCE_REPO: ${{ secrets.SOURCE_REPO }}
+      SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find the newest tested version
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$SOURCE_REPO" ] || [ -z "$SOURCE_TOKEN" ]; then
+            echo '::error::Set the SOURCE_REPO and SOURCE_TOKEN secrets first.'; exit 1
+          fi
+          sha=$(GH_TOKEN="$SOURCE_TOKEN" gh run list -R "$SOURCE_REPO" --workflow 'Windows installer' \
+            --branch main --event push --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          if [ -z "$sha" ]; then echo 'No tested version of main yet.'; exit; fi
+
+          git clone --quiet --filter=tree:0 --no-checkout \
+            "https://x-access-token:$SOURCE_TOKEN@github.com/$SOURCE_REPO.git" source
+          version="0.1.$(git -C source rev-list --count "$sha")"
+          if gh release view "v$version" > /dev/null 2>&1; then echo "$version is already published."; exit; fi
+          # Versions from before the updater can't update themselves, so aren't worth publishing.
+          if ! git -C source show "$sha:electron-builder.yml" | grep -q "repo: ${GITHUB_REPOSITORY#*/}"; then
+            echo "$version doesn't update from here yet."; exit
+          fi
+          echo "Publishing $version."
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # GitHub turns off schedules in public repositories after 60 days without commits.
+      - name: Keep the schedule running
+        run: |
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt $(( 45 * 86400 )) ]; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit --allow-empty --quiet -m 'Keep the schedule running'
+            git push --quiet
+          fi
+
+  release:
+    needs: check
+    if: needs.check.outputs.sha
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ secrets.SOURCE_REPO }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm version "$env:VERSION" --no-git-tag-version --allow-same-version
+      - run: npm run dist -- --publish never
+      - name: Publish
+        shell: bash
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --title "Live Support $VERSION" \
+            --notes "Built from main at ${{ needs.check.outputs.sha }}." \
+            "release/Live-Support-Setup-$VERSION.exe" "release/Live-Support-Setup-$VERSION.exe.blockmap" release/latest.yml
