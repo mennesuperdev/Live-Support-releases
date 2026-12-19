@@ -9,7 +9,8 @@ name: Release
 #   SOURCE_TOKEN  a classic token with the repo scope, from an account that can read it
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # Off the hour and half hour, when GitHub delays or drops many scheduled runs.
+    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 permissions:
