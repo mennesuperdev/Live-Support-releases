@@ -95,3 +95,14 @@ jobs:
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --title "Live Support $VERSION" \
             --notes "Built from main at ${{ needs.check.outputs.sha }}." \
             "release/Live-Support-Setup-$VERSION.exe" "release/Live-Support-Setup-$VERSION.exe.blockmap" release/latest.yml
+
+      # Installed copies only need the newest, so older versions go, with their tags.
+      - name: Keep only the newest 5 releases
+        shell: bash
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 200 --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[5:][] | .tagName' |
+            while read -r tag; do
+              echo "Removing $tag."
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            done
